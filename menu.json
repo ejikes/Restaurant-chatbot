@@ -1,0 +1,61 @@
+{
+  "restaurant": "Mama Put Restaurant",
+  "menu": [
+    {
+      "id": 2,
+      "name": "Jollof Rice",
+      "price": 1500,
+      "category": "Main",
+      "description": "Classic smoky jollof with fried plantain"
+    },
+    {
+      "id": 3,
+      "name": "Fried Rice",
+      "price": 1500,
+      "category": "Main",
+      "description": "Colourful fried rice with vegetables"
+    },
+    {
+      "id": 4,
+      "name": "Pounded Yam",
+      "price": 1800,
+      "category": "Main",
+      "description": "Served with egusi soup"
+    },
+    {
+      "id": 5,
+      "name": "Suya",
+      "price": 1200,
+      "category": "Snack",
+      "description": "Spiced grilled beef skewers"
+    },
+    {
+      "id": 6,
+      "name": "Chin Chin",
+      "price": 500,
+      "category": "Snack",
+      "description": "Crunchy fried dough snack"
+    },
+    {
+      "id": 7,
+      "name": "Chapman",
+      "price": 800,
+      "category": "Drinks",
+      "description": "Nigerian cocktail mocktail"
+    },
+    {
+      "id": 8,
+      "name": "Zobo Drink",
+      "price": 600,
+      "category": "Drinks",
+      "description": "Hibiscus flower drink"
+    },
+    {
+      "id": 9,
+      "name": "Pepper Soup",
+      "price": 2000,
+      "category": "Soup",
+      "description": "Spicy catfish pepper soup"
+    }
+  ]
+}

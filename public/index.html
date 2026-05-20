@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mama Put — Chat</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="chat-wrapper">
+      <header class="chat-header">
+        <h1>🍽️ Mama Put</h1>
+        <p>Restaurant Chatbot</p>
+      </header>
+      <div id="messages" class="messages"></div>
+      <div class="input-area">
+        <input
+          id="msg"
+          type="text"
+          placeholder="Type a message or number…"
+          autocomplete="off"
+        />
+        <button id="send">Send</button>
+      </div>
+    </div>
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="/chat.js"></script>
+  </body>
+</html>
