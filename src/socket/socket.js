@@ -1,124 +1,184 @@
+require("dotenv").config();
 const axios = require("axios");
 const Order = require("../models/order");
 const logger = require("../config/logger");
 const menuData = require("../../menu.json");
-const { GoogleGenerativeAI } = require("@google/generative-ai");
+const { askOpenRouter } = require("../service/aiService");
+const { validateInput } = require("../utils/inputValidation");
+const { formatScheduleDate } = require("../utils/dateHelpers");
+const { formatMenu, optionsMenu, calcTotal } = require("../utils/menuHelpers");
+const {
+  COMMANDS,
+  MAX_AI_CALLS,
+  MAX_CART_ITEMS,
+} = require("../config/constants");
 
-// Helper === formats the menu as a readable string to display
-const formatMenu = () => {
-  let msg = `  🍽️ ${menuData.restaurant} = Menu\n`;
-  msg += "-".repeat(40) + "\n";
-  menuData.menu.forEach((item) => {
-    msg += `  [${item.id}] ${item.name} - ₦${item.price.toLocaleString()}\n`;
-    msg += `        ${item.description}\n`;
-  });
-  msg += "-".repeat(40) + "\n";
-  msg += "Type the item NUMBER to add it to your order.";
-  return msg;
-};
-
-// Helper === format the options menu
-const optionsMenu = () => {
-  return (
-    "👋 Welcome! Select an option:\n" +
-    "  1  → Browse menu & place order\n" +
-    "  97 → View current order\n" +
-    "  98 → Order history\n" +
-    "  99 → Checkout (pay)\n" +
-    "  0  → Cancel current order"
-  );
-};
-
-//Helper === calculate total from session cart
-const calcTotal = (cart) => {
-  return cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-};
-
-// Helper === ask Gemini for natural reply
-const askGemini = async (userMsg, cartSummary) => {
-  try {
-    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
-    const prompt = `
-    You are a friendly restaurant chatbot for ${menuData.restaurant}.
-    The user's current cart: ${cartSummary || "empty"}.
-    The user said: '${userMsg}'.
-    Reply helpfully in 1-2 sentences. if they mention food, suggest they type '1' to see the menu.
-    `.trim();
-    const result = await model.generateContent(prompt);
-    return result.response.text();
-  } catch (error) {
-    logger.error(`Gemini error: ${error.message}`);
-    return "Sorry, I'm having trouble understanding. Type 1 to see the menu.";
-  }
-};
-
-// Main Socket Handler
 const initSocket = (io, sessionMiddleware) => {
-  // Share express-session with Socket.io to access req.session
   io.use((socket, next) => {
     sessionMiddleware(socket.request, socket.request.res || {}, next);
   });
 
+  io.use((socket, next) => {
+    if (!socket.request.session) {
+      return next(new Error("Unauthorized: no session"));
+    }
+    next();
+  });
+
   io.on("connection", (socket) => {
     const session = socket.request.session;
+    socket.join(session.id);
+    logger.info(`User connected: ${socket.id} | Session: ${session.id}`);
 
-    // Initialize cart in session if it does not exist
-    if (!session.cart) {
-      session.cart = [];
-      session.save();
-    }
+    if (!session.cart) session.cart = [];
+    if (!session.aiCallCount) session.aiCallCount = 0;
+    session.save();
 
-    logger.info(`User connected: ${socket.id}`);
-
-    // Send welcome message
     socket.emit("bot-message", optionsMenu());
 
-    // Listen for messages from the user
     socket.on("user-message", async (msg) => {
-      const text = msg.trim();
+      const validation = validateInput(msg);
+      if (!validation.valid) {
+        logger.warn(`Invalid input from ${socket.id}: ${validation.reason}`);
+        socket.emit(
+          "bot-message",
+          "⚠️ Invalid input. Please type a number or a message.",
+        );
+        return;
+      }
+      const text = validation.text;
       logger.info(`Message from ${socket.id}: ${text}`);
 
-      // Command Show menu
+      // ─── scheduling state ─────────────────────────────────────────────
+      if (session.awaitingSchedule) {
+        let scheduledDate = null;
+        if (text.toLowerCase() === "now") {
+          scheduledDate = new Date();
+        } else {
+          const parsed = new Date(text);
+          if (!isNaN(parsed.getTime()) && parsed > new Date()) {
+            scheduledDate = parsed;
+          } else {
+            socket.emit(
+              "bot-message",
+              "❌ Invalid date/time. Please use 'now' or a future date/time (e.g., '2025-12-31 18:00').",
+            );
+            return;
+          }
+        }
+
+        session.pendingOrder.scheduledFor = scheduledDate;
+        session.awaitingSchedule = false;
+        session.save();
+
+        const { pendingOrder } = session;
+        const total = pendingOrder.total;
+
+        try {
+          const newOrder = new Order({
+            sessionId: session.id,
+            items: pendingOrder.items,
+            totalAmount: total,
+            status: "pending",
+            scheduledFor: pendingOrder.scheduledFor,
+          });
+          await newOrder.save();
+          logger.info(
+            `Order created (pending): ${newOrder._id} | Scheduled: ${pendingOrder.scheduledFor}`,
+          );
+
+          const paystackRes = await axios.post(
+            "https://api.paystack.co/transaction/initialize",
+            {
+              amount: total * 100,
+              email: `order_${newOrder._id}@${process.env.APP_DOMAIN || "restaurant.com"}`,
+              reference: `ORDER_${newOrder._id}`,
+              metadata: {
+                orderId: newOrder._id.toString(),
+                sessionId: session.id,
+              },
+            },
+            {
+              headers: {
+                Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
+                "Content-Type": "application/json",
+              },
+            },
+          );
+
+          if (!paystackRes.data?.data?.authorization_url) {
+            logger.error("Paystack did not return a payment URL");
+            socket.emit(
+              "bot-message",
+              "⚠️ Payment setup failed. Please try again.",
+            );
+            return;
+          }
+
+          const paymentLink = paystackRes.data.data.authorization_url;
+          const scheduleMsg =
+            scheduledDate.getTime() !== new Date().getTime()
+              ? `\n📅 Scheduled for: ${formatScheduleDate(scheduledDate)}`
+              : "";
+
+          socket.emit(
+            "bot-message",
+            `✅ Order placed!\nTotal: ₦${total.toLocaleString()}${scheduleMsg}\n\n` +
+              `💳 Complete your payment here:\n${paymentLink}\n\n` +
+              `Order ID: ${newOrder._id}\nWe'll notify you here once payment is confirmed. 🔔`,
+          );
+
+          session.cart = [];
+          delete session.pendingOrder;
+          session.save();
+        } catch (error) {
+          logger.error(`Checkout error: ${error.message}`);
+          socket.emit("bot-message", "Checkout failed. Please try again.");
+        }
+        return;
+      }
+
+      // ─── command handling ────────────────────────────────────────────
       if (text === "1") {
         socket.emit("bot-message", formatMenu());
         return;
       }
 
-      // Comand view current order
       if (text === "97") {
         if (!session.cart || session.cart.length === 0) {
           socket.emit(
             "bot-message",
-            "🛒 Your cart is empty. Type 1 to see the menu",
+            "🛒 Your cart is empty. Type 1 to see the menu.",
           );
-        } else {
-          let reply = "🛒 Your current order:\n";
-          session.cart.forEach((item) => {
-            reply += `  •${item.name} x${item.quantity} - ₦${(item.price * item.quantity).toLocaleString()}\n`;
-          });
-          reply += `Total: ₦${calcTotal(session.cart).toLocaleString()}`;
-          socket.emit("bot-message", reply);
+          return;
         }
+        let reply = "🛒 Your current order:\n";
+        session.cart.forEach((item) => {
+          reply += `  • ${item.name} x${item.quantity} - ₦${(item.price * item.quantity).toLocaleString()}\n`;
+        });
+        reply += `Total: ₦${calcTotal(session.cart).toLocaleString()}`;
+        socket.emit("bot-message", reply);
         return;
       }
 
-      // Command Order history
       if (text === "98") {
         try {
           const orders = await Order.find({ sessionId: session.id })
             .sort({ createdAt: -1 })
             .limit(5);
           if (orders.length === 0) {
-            socket.emit("bot-message", "No order history found");
+            socket.emit("bot-message", "No order history found.");
             return;
           }
           let history = "📋 Your last orders:\n";
           orders.forEach((order, idx) => {
-            history += `${idx + 1}. ${new Date(order.createdAt).toLocaleDateString()} 
-            - ₦${order.totalAmount.toLocaleString()} (${order.status})\n`;
+            history += `${idx + 1}. ${new Date(order.createdAt).toLocaleDateString()} - ₦${order.totalAmount.toLocaleString()} (${order.status})`;
+            if (order.scheduledFor) {
+              history += ` 📅 Scheduled: ${formatScheduleDate(order.scheduledFor)}`;
+            }
+            history += `\n`;
             order.items.forEach((item) => {
-              history += `   •${item.name} x${item.quantity}\n`;
+              history += `   • ${item.name} x${item.quantity}\n`;
             });
           });
           socket.emit("bot-message", history);
@@ -129,63 +189,33 @@ const initSocket = (io, sessionMiddleware) => {
         return;
       }
 
-      // Command checkout
       if (text === "99") {
         if (!session.cart || session.cart.length === 0) {
           socket.emit(
             "bot-message",
-            "⚠️ No order to place. Type 1 to start ordering.",
+            "⚠️ No items in cart. Type 1 to start ordering.",
           );
           return;
         }
-        try {
-          const total = calcTotal(session.cart);
-          const newOrder = new Order({
-            sessionId: session.id,
-            items: session.cart,
-            totalAmount: total,
-            status: "placed",
-          });
-          await newOrder.save();
-          logger.info(`Order placed: ${newOrder._id}`);
-
-          // Generate Paystack payment link
-          const paystackRes = await axios.post(
-            "https://api.paystack.co/transaction/initialize",
-            {
-              amount: total * 100, // amount in kobo
-              email: `guest_${session.id}@restaurant.com`,
-              reference: `ORDER_${newOrder._id}`,
-              metadata: { orderId: newOrder._id.toString() },
-            },
-            {
-              headers: {
-                Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
-                "Content-Type": "application/json",
-              },
-            },
-          );
-          const paymentLink = paystackRes.data.data.authorization_url;
-
-          // Clear cart
-          session.cart = [];
-          session.save();
-
-          // Send responses
-          socket.emit(
-            "bot-message",
-            `✅ Order placed! Total: ₦${total.toLocaleString()}\n\n` +
-            `💳 Pay securely here:\n${paymentLink}\n\n` +
-            `Order ID: ${newOrder._id}`
-          );
-        } catch (error) {
-          logger.error(`Checkout error: ${error.message}`);
-          socket.emit("bot-message", "Checkout failed. Please try again.");
-        }
+        const total = calcTotal(session.cart);
+        session.pendingOrder = { items: session.cart, total };
+        session.awaitingSchedule = true;
+        session.save();
+        socket.emit(
+          "bot-message",
+          "📅 *Schedule Your Order*\n\n" +
+            "Do you want your order now or later?\n\n" +
+            "▸ Type `now` – Immediate delivery/pickup\n" +
+            "▸ Type a date/time – Future schedule\n\n" +
+            "📌 *Examples:*\n" +
+            "  • `tomorrow 2pm`\n" +
+            "  • `2025-12-31 18:00`\n" +
+            "  • `June 1, 2025 09:30`\n\n" +
+            "👉 Just type `now` or your preferred date/time.",
+        );
         return;
       }
 
-      // Command cancel order
       if (text === "0") {
         session.cart = [];
         session.save();
@@ -196,15 +226,22 @@ const initSocket = (io, sessionMiddleware) => {
         return;
       }
 
-      // Add item by number (only if not a commandd)
+      // ─── add item by number ──────────────────────────────────────────
       const itemNum = parseInt(text);
       const menuItem =
         !isNaN(itemNum) && menuData.menu.find((m) => m.id === itemNum);
       if (menuItem) {
+        const totalItems = session.cart.reduce((sum, i) => sum + i.quantity, 0);
+        if (totalItems >= MAX_CART_ITEMS) {
+          socket.emit(
+            "bot-message",
+            `⚠️ Cart limit reached (max ${MAX_CART_ITEMS} items). Type 99 to checkout or 0 to cancel.`,
+          );
+          return;
+        }
         const existing = session.cart.find((c) => c.menuItemId === menuItem.id);
-        if (existing) {
-          existing.quantity += 1;
-        } else {
+        if (existing) existing.quantity += 1;
+        else {
           session.cart.push({
             menuItemId: menuItem.id,
             name: menuItem.name,
@@ -215,19 +252,33 @@ const initSocket = (io, sessionMiddleware) => {
         session.save();
         socket.emit(
           "bot-message",
-          `✅ Added ${menuItem.name} (₦${menuItem.price.toLocaleString()}) to your order.\n Type 97 to view cart, 99 to checkout, 0 to cancel.`,
+          `✅ Added ${menuItem.name} (₦${menuItem.price.toLocaleString()}) to your order.\n` +
+            `Type 97 to view cart | 99 to checkout | 0 to cancel.`,
         );
         return;
       }
 
-      // Fallback
+      // ─── AI fallback with rate limiting ──────────────────────────────
+      if (session.aiCallCount >= MAX_AI_CALLS) {
+        socket.emit(
+          "bot-message",
+          "Type 1 to see the menu, or 99 to checkout.",
+        );
+        return;
+      }
+      session.aiCallCount += 1;
+      session.save();
       const cartSummary =
-        session.cart.map((i) => `${i.name} x${i.quantity}`).join(",") ||
+        session.cart.map((i) => `${i.name} x${i.quantity}`).join(", ") ||
         "empty";
-      const geminiReply = await askGemini(text, cartSummary);
-      socket.emit("bot-message", geminiReply);
+      const aiReply = await askOpenRouter(text, cartSummary);
+      socket.emit("bot-message", aiReply);
+    });
+
+    socket.on("disconnect", () => {
+      logger.info(`User disconnected: ${socket.id}`);
     });
   });
 };
 
-module.exports = initSocket;
+module.exports = { initSocket };

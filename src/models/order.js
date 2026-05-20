@@ -17,7 +17,7 @@ const orderSchema = new mongoose.Schema({
         default: 'pending'
     },
     paymentRef: { type: String, default: null }, //payment reference
-    scheduledFor: { type: Date },
+    scheduledFor: { type: Date, default: null },
 },
     { timestamps: true }
 )
