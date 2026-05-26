@@ -124,8 +124,8 @@ const initSocket = (io, sessionMiddleware) => {
           socket.emit(
             "bot-message",
             `✅ Order placed!\nTotal: ₦${total.toLocaleString()}${scheduleMsg}\n\n` +
-              `💳 Complete your payment here:\n${paymentLink}\n\n` +
-              `Order ID: ${newOrder._id}\nWe'll notify you here once payment is confirmed. 🔔`,
+            `💳 Complete your payment here:\n${paymentLink}\n\n` +
+            `Order ID: ${newOrder._id}\n Status: Pending\n We'll notify you here once payment is confirmed. 🔔`,
           );
 
           session.cart = [];
@@ -144,6 +144,7 @@ const initSocket = (io, sessionMiddleware) => {
         return;
       }
 
+      // Current order
       if (text === "97") {
         if (!session.cart || session.cart.length === 0) {
           socket.emit(
@@ -152,15 +153,16 @@ const initSocket = (io, sessionMiddleware) => {
           );
           return;
         }
-        let reply = "🛒 Your current order:\n";
+        let reply = "🛒 Your Current Order:\n\n";
         session.cart.forEach((item) => {
-          reply += `  • ${item.name} x${item.quantity} - ₦${(item.price * item.quantity).toLocaleString()}\n`;
+          reply += `  • ${item.name} x${item.quantity} = ₦${(item.price * item.quantity).toLocaleString()}\n`;
         });
-        reply += `Total: ₦${calcTotal(session.cart).toLocaleString()}`;
+        reply += `\n💳 Total Amount: ₦${calcTotal(session.cart).toLocaleString()}`;
         socket.emit("bot-message", reply);
         return;
       }
 
+      // Order history
       if (text === "98") {
         try {
           const orders = await Order.find({ sessionId: session.id })
@@ -189,6 +191,7 @@ const initSocket = (io, sessionMiddleware) => {
         return;
       }
 
+      // Chrckout Order
       if (text === "99") {
         if (!session.cart || session.cart.length === 0) {
           socket.emit(
@@ -203,81 +206,85 @@ const initSocket = (io, sessionMiddleware) => {
         session.save();
         socket.emit(
           "bot-message",
-          "📅 *Schedule Your Order*\n\n" +
-            "Do you want your order now or later?\n\n" +
-            "▸ Type `now` – Immediate delivery/pickup\n" +
-            "▸ Type a date/time – Future schedule\n\n" +
-            "📌 *Examples:*\n" +
-            "  • `tomorrow 2pm`\n" +
-            "  • `2025-12-31 18:00`\n" +
-            "  • `June 1, 2025 09:30`\n\n" +
-            "👉 Just type `now` or your preferred date/time.",
+          "📅 Schedule Your Order\n" +
+          "Choose delivery time:\n" +
+          " [now] → Immediate\n" +
+          " [date/time] → Future\n" +
+          "   e.g. 2025-12-31 18:00\n" +
+          "        June 1, 2025 09:30",
         );
-        return;
-      }
-
+    return;
+  }
+      // Cancel Order
       if (text === "0") {
-        session.cart = [];
-        session.save();
-        socket.emit(
-          "bot-message",
-          "🗑️ Order cancelled. Type 1 to start again.",
-        );
-        return;
-      }
+    if (!session.cart || session.cart.length === 0) {
+      socket.emit(
+        "bot-message",
+        "🛒 Opps... your cart is totally empty! Type 1 to start ordering.",
+      );
+      return;
+    }
+    session.cart = [];
+    session.save();
+    socket.emit(
+      "bot-message",
+      "🗑️ Order cancelled. Type 1 to start again.",
+    );
+    return;
+  }
 
-      // ─── add item by number ──────────────────────────────────────────
-      const itemNum = parseInt(text);
-      const menuItem =
-        !isNaN(itemNum) && menuData.menu.find((m) => m.id === itemNum);
-      if (menuItem) {
-        const totalItems = session.cart.reduce((sum, i) => sum + i.quantity, 0);
-        if (totalItems >= MAX_CART_ITEMS) {
-          socket.emit(
-            "bot-message",
-            `⚠️ Cart limit reached (max ${MAX_CART_ITEMS} items). Type 99 to checkout or 0 to cancel.`,
-          );
-          return;
-        }
-        const existing = session.cart.find((c) => c.menuItemId === menuItem.id);
-        if (existing) existing.quantity += 1;
-        else {
-          session.cart.push({
-            menuItemId: menuItem.id,
-            name: menuItem.name,
-            price: menuItem.price,
-            quantity: 1,
-          });
-        }
-        session.save();
-        socket.emit(
-          "bot-message",
-          `✅ Added ${menuItem.name} (₦${menuItem.price.toLocaleString()}) to your order.\n` +
-            `Type 97 to view cart | 99 to checkout | 0 to cancel.`,
-        );
-        return;
-      }
+  // ─── add item by number ──────────────────────────────────────────
+  const itemNum = parseInt(text);
+  const menuItem =
+    !isNaN(itemNum) && menuData.menu.find((m) => m.id === itemNum);
+  if (menuItem) {
+    const totalItems = session.cart.reduce((sum, i) => sum + i.quantity, 0);
+    if (totalItems >= MAX_CART_ITEMS) {
+      socket.emit(
+        "bot-message",
+        `⚠️ Cart limit reached (max ${MAX_CART_ITEMS} items). Type 99 to checkout or 0 to cancel.`,
+      );
+      return;
+    }
+    const existing = session.cart.find((c) => c.menuItemId === menuItem.id);
+    if (existing) existing.quantity += 1;
+    else {
+      session.cart.push({
+        menuItemId: menuItem.id,
+        name: menuItem.name,
+        price: menuItem.price,
+        quantity: 1,
+      });
+    }
+    session.save();
+    socket.emit(
+      "bot-message",
+      `✅ Added ${menuItem.name} (₦${menuItem.price.toLocaleString()}) to your order.\n` +
+      `Type 97 to view cart | 99 to checkout | 0 to cancel.`,
+    );
+    return;
+  }
 
-      // ─── AI fallback with rate limiting ──────────────────────────────
-      if (session.aiCallCount >= MAX_AI_CALLS) {
-        socket.emit(
-          "bot-message",
-          "Type 1 to see the menu, or 99 to checkout.",
-        );
-        return;
-      }
-      session.aiCallCount += 1;
-      session.save();
-      const cartSummary =
-        session.cart.map((i) => `${i.name} x${i.quantity}`).join(", ") ||
-        "empty";
-      const aiReply = await askOpenRouter(text, cartSummary);
-      socket.emit("bot-message", aiReply);
-    });
+  // ─── AI fallback with rate limiting ──────────────────────────────
+  if (session.aiCallCount >= MAX_AI_CALLS) {
+    socket.emit(
+      "bot-message",
+      "Type 1 to see the menu, or 99 to checkout.",
+    );
+    return;
+  }
+  session.aiCallCount += 1;
+  session.save();
+  const cartSummary =
+    session.cart.map((i) => `${i.name} x${i.quantity}`).join(", ") ||
+    "empty";
+  const aiReply = await askOpenRouter(text, cartSummary);
+  socket.emit("bot-message", aiReply);
+});
 
-    socket.on("disconnect", () => {
-      logger.info(`User disconnected: ${socket.id}`);
-    });
+socket.on("disconnect", () => {
+  logger.info(`User disconnected: ${socket.id}`);
+});
   });
 };
 

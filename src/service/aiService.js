@@ -20,7 +20,7 @@ const askOpenRouter = async (userMsg, cartSummary) => {
             content:
               `You are a friendly restaurant chatbot for ${menuData.restaurant}.` +
               `The user's current cart: ${cartSummary || "empty"}.` +
-              `Reply helpfully in 1-2 sentences. If they mention food, suggest typing '1' to see the menu.`,
+              `Reply helpfully in 1-2 sentences. If they mention food, suggest typing 1 to see the menu.`,
           },
           { role: "user", content: userMsg },
         ],

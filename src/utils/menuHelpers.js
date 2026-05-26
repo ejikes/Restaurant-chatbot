@@ -13,12 +13,13 @@ const formatMenu = () => {
 };
 
 const optionsMenu = () =>
-  "👋 Welcome! Select an option:\n" +
-  "  1  → Browse menu & place order\n" +
-  "  97 → View current order\n" +
-  "  98 → Order history\n" +
-  "  99 → Checkout (pay)\n" +
-  "  0  → Cancel current order";
+"👋 Welcome! Choose an option:\n" +
+" [1]   Menu / Place order\n" +
+" [97]  Cart / Current order\n" +
+" [98]  History / Past orders\n" +
+" [99]  Checkout / Payment\n" +
+" [0]   Cancel / Clear order";
+
 
 const calcTotal = (cart) =>
   cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
